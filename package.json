@@ -1,6 +1,6 @@
 {
   "name": "dsh-edge-companion",
-  "version": "1.7.5",
+  "version": "1.7.6",
   "description": "Connects DeepSeek Harness to the user's logged-in Microsoft Edge: local bridge, MV3 side panel, and real-tab control over CDP.",
   "keywords": [
     "dsh",
@@ -31,7 +31,7 @@
   },
   "files": [
     "dsh-plugin",
-    "bridge/bridge.mjs",
+    "bridge/*.mjs",
     "bridge/engines.json",
     "bridge/.dsh-overlay.yml",
     "bridge/start-bridge.cmd",

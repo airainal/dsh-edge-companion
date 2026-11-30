@@ -160,5 +160,11 @@ if ($CreateTag) {
 
 $tgzLabel = if ($Tgz) { Split-Path $Tgz -Leaf } else { 'none' }
 Write-Host "finalize: $Repo @ $Tag (create tag: $([bool]$CreateTag), tarball: $tgzLabel)"
+Write-Host 'checking bridge packaging ...'
+& $node (Join-Path $root 'scripts\check-bridge-imports.cjs')
+if ($LASTEXITCODE -ne 0) {
+    Write-Host 'ERROR: bridge packaging incomplete; refusing to release' -ForegroundColor Red
+    exit 1
+}
 & $node (Join-Path $root 'scripts\finalize-release.cjs')
 exit $LASTEXITCODE

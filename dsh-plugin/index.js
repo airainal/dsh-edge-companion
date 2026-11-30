@@ -128,6 +128,13 @@ async function startBridge() {
       windowsHide: true,
     });
     child.on("error", (e) => console.warn("[dsh-edge-bridge] spawn failed:", e && e.message ? e.message : String(e)));
+    // A bridge that dies immediately (missing module, bad path) used to leave no trace
+    // because stdio is ignored; surface it so packaging problems are diagnosable.
+    child.on("exit", (code, signal) => {
+      if (code !== null && code !== 0) {
+        console.warn("[dsh-edge-bridge] bridge exited early:", code, signal || "");
+      }
+    });
     child.unref();
     console.log("[dsh-edge-bridge] bridge started with", exe);
   } catch (e) {

@@ -11,7 +11,7 @@
 // as a fallback.
 const PORT = Number(process.env.DSHEDGE_PORT || 8766);
 const WS_URL = `ws://127.0.0.1:${PORT}/ws`;
-const VERSION = "2.4.5";
+const VERSION = "2.4.6";
 
 let ctx = null;
 let ws = null;
@@ -323,7 +323,11 @@ function connect(my) {
     if (my !== generation) return;
     connecting = false;
     helloOk = false;
-    uiAvailable = false;
+    // UI availability lives in uiFacts (written by the `hostUi` request).
+    // Reset it here instead of assigning the removed `uiAvailable` binding:
+    // an undeclared assignment throws in ESM strict mode and escapes as a
+    // fatal uncaught host exception (crashed the whole DSH desktop app).
+    uiFacts = { ...uiFacts, available: false };
     cancelPendingPrompts();
     ws = null;
     followAbort?.abort();

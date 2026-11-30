@@ -1,5 +1,26 @@
 # Changelog
 
+## v1.7.6 — 2026-11-30
+
+- **P0 修复：启用插件会导致 DSH 桌面端崩溃**。`dsh-plugin/agent-host.js` 的 `socket.onclose`
+  里残留了重构前的 `uiAvailable = false;`，而该绑定已改为 `uiFacts`；ESM 严格模式下给未声明标识符
+  赋值必然抛 `ReferenceError`，异常在 undici WebSocket 回调栈里逃逸 → 宿主 `fatal uncaught exception`
+  → 整个 DSH 退出。首次启用（桥尚未启动）必然触发。现在改为
+  `uiFacts = { ...uiFacts, available: false }`，并新增 `test/agent-host-onclose.test.cjs`
+  （用假 WebSocket 立即触发 onclose，断言无未捕获异常；修复前稳定复现崩溃）。
+- **P1 修复：1.7.5 的发布包缺模块，桥根本起不来**。v1.7.1/v1.7.2 把桥拆出的
+  `bridge/workdir.mjs`、`bridge/resume-gate.mjs` 没进 `package.json` 的 `files`，也没进
+  `scripts/pack-portable.ps1` 的硬编码拷贝清单；`bridge.mjs` 是静态 import，ESM 在执行前解析，
+  于是 zip/tgz 安装后桥秒退（连 `bridge.log` 都不写），侧边栏一直"未连接"。
+  修复：`files` 改成 `bridge/*.mjs`，`pack-portable.ps1` 改为通配拷贝全部 `bridge/*.mjs`，
+  默认版本从 `package.json` 读取。
+- **护栏**：新增 `scripts/check-bridge-imports.cjs`（校验桥静态 import 完整 + `files` 覆盖所有模块），
+  `pack-portable.ps1` 与 `finalize-release.ps1` 打包前都会跑它，缺模块直接失败；
+  `dsh-plugin/index.js` 现在会记录桥子进程非零退出的警告（以前 `stdio: "ignore"` 完全无痕）。
+- 宿主插件 2.4.6、安装包 1.7.6（桥 1.3.6 / 扩展 1.4.3 不变）。
+- 验证：用真实 `pack-portable.ps1` 打 zip → 解包 → 从解包目录启动桥，`GET /status` 返回
+  `1.3.6`；`pnpm pack` 的 tgz 同时包含三个 `bridge/*.mjs`。
+
 ## v1.7.5 — 2026-11-25
 
 - **修模型/推理等级不同步**：客户端把等级切到 `Max` 再切回 `High` 后，侧边栏一直停在 `Max`。
