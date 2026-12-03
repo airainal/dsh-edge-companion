@@ -105,12 +105,21 @@ chrome.runtime.onConnect.addListener((port) => {
       try {
         let r;
         try {
-          r = await bridgeCall("sessionSay", payload, 150000);
+          r = await bridgeCall("sessionSay", payload, 60000);
         } catch (e) {
-          // 一次瞬时断线不该让用户重发：等套接字回来再试一次。
-          await waitWsOpen(4000);
-          if (!ws || ws.readyState !== 1) throw e;
-          r = await bridgeCall("sessionSay", payload, 150000);
+          const text = String((e && e.message) || e);
+          // 超时说明这条 WS 可能"看起来活着但发不出去"（僵尸连接）：先强制重连再重试。
+          if (text.indexOf("timeout") >= 0) {
+            forceReconnect();
+            await waitWsOpen(5000);
+            if (!ws || ws.readyState !== 1) throw e;
+            r = await bridgeCall("sessionSay", payload, 60000);
+          } else {
+            // 一次瞬时断线不该让用户重发：等套接字回来再试一次。
+            await waitWsOpen(4000);
+            if (!ws || ws.readyState !== 1) throw e;
+            r = await bridgeCall("sessionSay", payload, 60000);
+          }
         }
         port.postMessage({ type: "sayOk", ...r });
         pushEngineToPort(port);
@@ -314,6 +323,32 @@ function send(obj) {
   }
 }
 
+/** 强制丢弃当前连接并重连：用于"readyState=1 但实际发不出去"的僵尸 WebSocket。 */
+function forceReconnect() {
+  const dead = ws;
+  ws = null;
+  try { if (dead) dead.close(); } catch {}
+  try { setBadge("off"); } catch {}
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  connect();
+}
+
+/** 保活探测：桥接必须回应；连续失败说明连接已死，主动重连。 */
+async function keepalive() {
+  if (!ws || ws.readyState !== 1) { connect(); return false; }
+  try {
+    await bridgeCall("ka", { t: Date.now() }, 8000);
+    return true;
+  } catch (e) {
+    if (String((e && e.message) || e).includes("timeout")) {
+      forceReconnect();
+      return false;
+    }
+    return false;
+  }
+}
+
 // 扩展主动请求桥接（会话联动）：请求-响应配对
 const pendingBridgeCalls = new Map();
 function bridgeCall(method, params = {}, timeoutMs = 15000) {
@@ -479,8 +514,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 chrome.alarms.create("dsh-ka", { periodInMinutes: 0.4 }); // ~24s
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name !== "dsh-ka") return;
-  if (!ws || ws.readyState !== 1) connect();
-  else send({ method: "ka", params: { t: Date.now() } });
+  keepalive().catch(() => {});
 });
 
 // 点击工具栏图标 → 打开侧边栏

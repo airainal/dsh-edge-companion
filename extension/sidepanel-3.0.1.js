@@ -911,6 +911,8 @@ function handlePortMessage(m) {
     d.textContent = "发送失败：" + (m.error || "");
     $("chat").appendChild(d);
     $("pending").classList.add("hidden");
+    // 失败后必须恢复成"发送"按钮，否则箭头一直停在方块（停止态），看起来像发不出去。
+    setRunning(false);
     scrollBottom();
   }
   if (m.type === "sayOk") port.postMessage({ type: "getEngine" });

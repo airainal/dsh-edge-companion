@@ -11,7 +11,7 @@
 // as a fallback.
 const PORT = Number(process.env.DSHEDGE_PORT || 8766);
 const WS_URL = `ws://127.0.0.1:${PORT}/ws`;
-const VERSION = "3.0.0";
+const VERSION = "3.0.1";
 
 let ctx = null;
 let ws = null;

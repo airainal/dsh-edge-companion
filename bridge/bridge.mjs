@@ -31,7 +31,7 @@ const argOf = (p) => {
 };
 const PORT = Number(argOf("--port=") || process.env.DSHEDGE_PORT || 8766);
 const TOKEN = argOf("--token=") || process.env.DSHEDGE_TOKEN || "";
-const VERSION = "3.0.0";
+const VERSION = "3.0.1";
 const HOST = "127.0.0.1";
 const START_AT = Date.now();
 
@@ -2727,6 +2727,8 @@ async function handleExtRequest(method, params) {
     case "sessionStop": return await sessionStop();
     case "sessionEvents": return sessionEvents(Number(params.since || 0), Number(params.tail || 0));
     case "sessionStatus": return sessionStatusPayload();
+    // 保活：扩展每 ~24s 发一次；有应答说明这条 WS 双向都活着（只看 readyState 会把僵尸连接当正常）。
+    case "ka": return { t: Date.now(), echo: Number(params.t || 0) };
     case "uiState": {
       panelOpen = params.panelOpen === true;
       syncUiAvailability();
