@@ -31,7 +31,7 @@ const argOf = (p) => {
 };
 const PORT = Number(argOf("--port=") || process.env.DSHEDGE_PORT || 8766);
 const TOKEN = argOf("--token=") || process.env.DSHEDGE_TOKEN || "";
-const VERSION = "3.0.2";
+const VERSION = "3.0.3";
 const HOST = "127.0.0.1";
 const START_AT = Date.now();
 
@@ -133,8 +133,13 @@ class WsConn {
       }
       if (opcode === 0x9) { this._sendFrame(0xA, payload); continue; } // ping → pong
       if (opcode === 0xA) continue; // pong
-      if (opcode === 0x1 || opcode === 0x2) { // text / binary
-        if (fin && this.fragments.length === 0) {
+      if (opcode === 0x1 || opcode === 0x2 || opcode === 0x0) { // text / binary / continuation
+        // Chrome 会把较大的消息拆成多个 WebSocket 帧：首帧 opcode=1 且 fin=0，
+        // 后续为 opcode=0（continuation），最后一帧 fin=1。
+        // 旧实现只认 0x1/0x2、把 0x0 直接丢掉，导致大消息（图片）永远拼不完整，
+        // 残留片段还会和后续消息粘在一起 → JSON.parse 失败 → 静默丢消息。
+        if (opcode !== 0x0 && this.fragments.length) this.fragments = []; // 丢弃异常残留
+        if (opcode !== 0x0 && fin && this.fragments.length === 0) {
           if (opcode === 0x1) this.ontext?.(payload.toString("utf8"));
           continue;
         }
@@ -144,6 +149,7 @@ class WsConn {
           this.fragments = [];
           this.ontext?.(full.toString("utf8"));
         }
+        continue;
       }
     }
   }
@@ -218,6 +224,7 @@ class WsConn {
 
 let ext = null;
 let host = null; // DSH desktop agent host (same process as the client)
+let connSeq = 0; // 诊断：区分不同 WS 连接
 let hostRunning = false;
 let hostCodex = false;
 let hostSessionsCache = [];
@@ -232,6 +239,7 @@ function attachExtension(conn) {
   // 同时连桥接时互相顶替、每 1-30 秒抖动一次。
   const session = {
     conn,
+    tag: "c" + (++connSeq),
     authenticated: !TOKEN, // 未配置令牌时直接放行
     adopted: false,
     installId: "",
@@ -259,7 +267,11 @@ function attachExtension(conn) {
   conn.ontext = (text) => {
     session.lastSeen = Date.now();
     let msg;
-    try { msg = JSON.parse(text); } catch { return; }
+    try { msg = JSON.parse(text); } catch {
+      // 解析失败绝不能静默：这通常意味着 WebSocket 分帧重组出错或客户端发了半截 JSON。
+      log("bad json from extension:", text.length, "chars", JSON.stringify(text.slice(0, 60)));
+      return;
+    }
     if (msg && msg.method === "agentHello") { adoptHost(session, msg); return; }
     // 扩展握手：校验令牌 + 决定是否接管（同一安装=重连直接接管；不同浏览器=旧的还活着就拒绝）
     if (msg && msg.method === "hello") {
