@@ -166,5 +166,11 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host 'ERROR: bridge packaging incomplete; refusing to release' -ForegroundColor Red
     exit 1
 }
+Write-Host 'checking version consistency ...'
+& $node (Join-Path $root 'scripts\check-versions.cjs')
+if ($LASTEXITCODE -ne 0) {
+    Write-Host 'ERROR: component versions differ; run scripts/set-version.cjs <ver> first' -ForegroundColor Red
+    exit 1
+}
 & $node (Join-Path $root 'scripts\finalize-release.cjs')
 exit $LASTEXITCODE

@@ -1,5 +1,25 @@
 # Changelog
 
+## v3.0.0 — 2026-12-03
+
+**统一版本号**：从这一版起所有组件共用一个版本（根包 / 宿主插件 / `agent-host` VERSION / 桥接 VERSION /
+`BRIDGE_VERSION` / 扩展 manifest / `sidepanel-<ver>.js|css`），取上一个大版本向上进一位（2.4.6 → 3.0.0）。
+新增 `scripts/set-version.cjs`（一次改全 + 资源改名）、`scripts/check-versions.cjs`（一致性闸门）、
+`scripts/sync-doc-versions.cjs`（README/安装说明同步）；`finalize-release.ps1` 发版前强制校验版本一致。
+
+- **修复提问/审批把会话卡死**（P0）：以前只按"扩展 WebSocket 已连接"就接管 `user-questions/request`，
+  但侧边栏页面可能根本没打开（或还是旧页面）。结果请求被宿主领走后无处渲染：客户端看不到、侧边栏也没卡片，
+  整个回合挂在那里直到 10 分钟超时。现在：
+  - 扩展通过 `uiState {panelOpen}` 上报**页面是否真的开着**，桥接只在"WS 已连接 **且** 页面在线"时报告可用；
+  - 侧边栏渲染出提问/审批卡后回 `promptSeen`，宿主据此确认送达；
+  - 15 秒内没收到确认（或页面不在线）→ 自动 `next()` **交还 DSH 客户端**，不再挂死；
+  - 新增 `promptRelease` 通道，可手动把挂起请求交还客户端（排障自救）。
+- **单条坏数据不再卡住消息流**：提问/审批卡渲染异常时退化成一行系统提示，并自动释放该请求。
+- **修"系统通知冒充用户消息"**：DSH 的 `tool-jobs` 完成通知等以 `source.kind != "user"` 写进日志的消息，
+  以前被渲染成蓝色"我"的气泡；现在按来源分流为系统提示。
+- **去掉重复提示**：`ask_user_question` 的镜像提示不再与真实提问卡同时出现，也不再误导成"请到客户端回答"。
+- 新增 `test/prompt-deadlock.test.cjs`：覆盖「无页面→交还客户端」「页面在但未确认→超时交还」「审批同理」三种场景。
+
 ## v1.7.6 — 2026-11-30
 
 - **P0 修复：启用插件会导致 DSH 桌面端崩溃**。`dsh-plugin/agent-host.js` 的 `socket.onclose`

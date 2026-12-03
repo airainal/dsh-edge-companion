@@ -2,7 +2,7 @@
 # Markdown docs stay in the repository but are not shipped in the zip.
 # Keep this file ASCII-only.
 #   powershell -ExecutionPolicy Bypass -File scripts\pack-portable.ps1
-#   powershell -ExecutionPolicy Bypass -File scripts\pack-portable.ps1 -Version 1.7.6
+#   powershell -ExecutionPolicy Bypass -File scripts\pack-portable.ps1 -Version 3.0.0
 param([string]$Version = '', [string]$OutDir = 'dist')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent

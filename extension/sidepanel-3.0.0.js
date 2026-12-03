@@ -611,9 +611,11 @@ function appendEvent(ev, { scroll = true } = {}) {
       lastToolSummary = sum;
     }
   } else if (ev.kind === "approval") {
-    chat.appendChild(buildApprovalCard(ev));
+    chat.appendChild(buildPromptSafely(() => buildApprovalCard(ev), ev));
+    port.postMessage({ type: "promptSeen", id: String(ev.id || "") });
   } else if (ev.kind === "question") {
-    chat.appendChild(buildQuestionCard(ev));
+    chat.appendChild(buildPromptSafely(() => buildQuestionCard(ev), ev));
+    port.postMessage({ type: "promptSeen", id: String(ev.id || "") });
   } else if (ev.kind === "system") {
     const d = document.createElement("div");
     d.className = "sysline";
@@ -623,6 +625,19 @@ function appendEvent(ev, { scroll = true } = {}) {
   }
   if (ev.seq > lastSeq) lastSeq = ev.seq;
   if (stick) scrollBottom();
+}
+
+// 单条坏数据不能把整条消息流卡死：渲染失败时退化成一行系统提示。
+function buildPromptSafely(build, ev) {
+  try {
+    return build();
+  } catch (e) {
+    const d = document.createElement("div");
+    d.className = "sysline warn";
+    d.textContent = "⚠ 无法渲染" + (ev.kind === "approval" ? "审批" : "提问") + "卡片（" + String((e && e.message) || e) + "）；请到 DSH 客户端处理。";
+    port.postMessage({ type: "promptRelease", id: String((ev && ev.id) || "") });
+    return d;
+  }
 }
 
 function resetChat(text) {

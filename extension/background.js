@@ -16,6 +16,15 @@ let userDisconnected = false;
 let nextId = 1;
 const ports = new Set(); // 侧边栏/设置页的长连接
 
+/** 侧边栏页面是否真的开着（有 port 才算，服务 worker 连着不算）。 */
+function syncPanelState() {
+  let open = false;
+  for (const p of ports) {
+    if (p && p.name === "sidepanel") { open = true; break; }
+  }
+  bridgeCall("uiState", { panelOpen: open }).catch(() => {});
+}
+
 // ---------- 侧边栏/设置页通信 ----------
 
 function notifyPorts(msg) {
@@ -70,14 +79,24 @@ async function pushEngineToPort(port) {
 
 chrome.runtime.onConnect.addListener((port) => {
   ports.add(port);
-  port.onDisconnect.addListener(() => ports.delete(port));
+  port.onDisconnect.addListener(() => { ports.delete(port); syncPanelState(); });
   port.postMessage(currentStatus());
   if (port.name === "sidepanel") {
+    syncPanelState();
     pushTabsToPort(port);
     pushEngineToPort(port);
   }
   port.onMessage.addListener(async (m) => {
     if (!m || typeof m !== "object") return;
+    if (m.type === "promptSeen" && typeof m.id === "string") {
+      // 侧边栏确认提问/审批卡已渲染：宿主据此取消"未送达→交还客户端"的兜底。
+      bridgeCall("promptSeen", { id: m.id }).catch(() => {});
+      return;
+    }
+    if (m.type === "promptRelease" && typeof m.id === "string") {
+      bridgeCall("promptRelease", { id: m.id }).catch(() => {});
+      return;
+    }
     if (m.type === "getTabs") pushTabsToPort(port);
     if (m.type === "getEngine") pushEngineToPort(port);
     if (m.type === "say" && (typeof m.text === "string" || Array.isArray(m.images))) {

@@ -31,7 +31,7 @@ const argOf = (p) => {
 };
 const PORT = Number(argOf("--port=") || process.env.DSHEDGE_PORT || 8766);
 const TOKEN = argOf("--token=") || process.env.DSHEDGE_TOKEN || "";
-const VERSION = "1.3.6";
+const VERSION = "3.0.0";
 const HOST = "127.0.0.1";
 const START_AT = Date.now();
 
@@ -345,10 +345,15 @@ function hostReady() {
   return !!(host && !host.conn.closed && host.adopted);
 }
 
+let panelOpen = false; // 侧边栏页面是否真的打开着（由扩展的 uiState 上报，不只看 WS）
+let lastQuestionAt = 0; // 最近一次真正把提问卡送到侧边栏的时间
+
 /** 告诉宿主插件：侧边栏（扩展）在不在线，决定审批/提问由谁作答。 */
 function syncUiAvailability() {
   if (!hostReady()) return;
-  const available = !!(ext && !ext.conn.closed && ext.authenticated);
+  // 只有"扩展已连接"不够：服务 worker 连着但页面没开时，卡片无处渲染，
+  // 请求会被静默吞掉（客户端也拿不到）。必须同时有页面在线。
+  const available = !!(ext && !ext.conn.closed && ext.authenticated && panelOpen);
   hostCall("hostUi", {
     available,
     extVersion: available ? String(ext.hello?.extVersion || "") : "",
@@ -482,6 +487,7 @@ function handleHostMessage(session, msg) {
     case "hostQuestion": {
       const p = msg.params || {};
       if (p && p.id) {
+        lastQuestionAt = Date.now();
         appendEvent("question", {
           id: String(p.id),
           sessionId: String(p.sessionId || ""),
@@ -1944,6 +1950,13 @@ function projectSessionEvent(o) {
       if (!text || isInjectedUserText(text)) return;
       const echoAt = hostEcho.get(text);
       if (echoAt && Date.now() - echoAt < 20000) { hostEcho.delete(text); return; }
+      // DSH 会把后台任务完成通知、上传回执等也写成 user/message（source.kind 不是 "user"）。
+      // 它们不是用户说的话，不能渲染成蓝色"我"的气泡（2026-12-02 实测：job 完成通知冒充用户消息）。
+      const sourceKind = String((d.source && d.source.kind) || "user");
+      if (sourceKind !== "user") {
+        appendEvent("system", { text: `📎 ${text.slice(0, 600)}` });
+        return;
+      }
       appendEvent("user", { text: text.slice(0, 4000) });
       return;
     }
@@ -1965,7 +1978,11 @@ function projectSessionEvent(o) {
     }
     case "tool/call": {
       if (d.name === "ask_user_question") {
-        appendEvent("system", { text: "⚠ 客户端正在等待你回答一个问题；请到 DSH 客户端回答，或点停止。" });
+        // 只有当提问没有作为可作答卡片送到侧边栏时，才提示"去客户端回答"，
+        // 否则会和真正的提问卡重复（2026-12-03 实测：两条同时出现，互相误导）。
+        if (Date.now() - lastQuestionAt > 20000) {
+          appendEvent("system", { text: "⏳ 该会话在等待提问回答；提问卡未送达侧边栏时会自动交还 DSH 客户端。" });
+        }
         return;
       }
       let args = d.arguments;
@@ -2710,6 +2727,14 @@ async function handleExtRequest(method, params) {
     case "sessionStop": return await sessionStop();
     case "sessionEvents": return sessionEvents(Number(params.since || 0), Number(params.tail || 0));
     case "sessionStatus": return sessionStatusPayload();
+    case "uiState": {
+      panelOpen = params.panelOpen === true;
+      syncUiAvailability();
+      return { ok: true, panelOpen };
+    }
+    case "promptSeen": return await hostCall("hostPromptSeen", { id: String(params.id || "") }, 15000);
+    case "promptRelease": return await hostCall("hostPromptRelease", { id: String(params.id || "") }, 15000);
+    case "promptList": return await hostCall("hostPromptList", {}, 15000);
     case "approvalAnswer": {
       const decision = String(params.decision || "");
       if (!["allowed-once", "rejected", "cancelled"].includes(decision)) {

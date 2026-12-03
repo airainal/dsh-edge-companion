@@ -11,7 +11,7 @@
 // as a fallback.
 const PORT = Number(process.env.DSHEDGE_PORT || 8766);
 const WS_URL = `ws://127.0.0.1:${PORT}/ws`;
-const VERSION = "2.4.6";
+const VERSION = "3.0.0";
 
 let ctx = null;
 let ws = null;
@@ -32,9 +32,14 @@ let running = false;
 // 这里在「侧边栏在线 + 正是当前跟随会话」时先接管，否则原样 next() 交给客户端。
 const APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
 const QUESTION_TIMEOUT_MS = 10 * 60 * 1000;
+// 侧边栏必须在这么长时间内确认"卡片已渲染"，否则把请求交还客户端。
+// 背景：只按"扩展 WebSocket 已连接"就接管时，如果侧边栏页面根本没开（或还是旧页面），
+// 请求会被无声吞掉——客户端看不到、侧边栏也没卡可点，整个回合卡死（2026-12-03 真实事故）。
+const PROMPT_ACK_MS = Number(process.env.DSHEDGE_PROMPT_ACK_MS || 15000);
+const DELEGATE = "delegate"; // 内部哨兵：不接管，交给下一个应答者（客户端）
 let promptSeq = 0;
 let uiFacts = { available: false, extVersion: "", zcodeBridge: false }; // 桥接同步过来的侧边栏事实
-const pendingPrompts = new Map(); // id -> {kind, resolve, timer, cleanup?}
+const pendingPrompts = new Map(); // id -> {kind, resolve, timer, ackTimer, cleanup?}
 
 function localeText(value) {
   if (!value || typeof value !== "object") return "";
@@ -53,17 +58,43 @@ function settlePrompt(id, payload) {
   if (!entry) return false;
   pendingPrompts.delete(id);
   clearTimeout(entry.timer);
+  if (entry.ackTimer) clearTimeout(entry.ackTimer);
   if (entry.cleanup) { try { entry.cleanup(); } catch {} }
   entry.resolve(payload);
   return true;
+}
+
+/** 侧边栏确认卡片已渲染：取消"未送达"兜底计时。 */
+function markPromptSeen(id) {
+  const entry = pendingPrompts.get(String(id || ""));
+  if (!entry || !entry.ackTimer) return false;
+  clearTimeout(entry.ackTimer);
+  entry.ackTimer = null;
+  log("prompt card rendered in side panel", entry.kind);
+  return true;
+}
+
+/** 长时间无人应答（页面没开）→ 交还客户端，绝不把回合挂死。 */
+function armPromptAck(id, kind) {
+  const timer = setTimeout(() => {
+    const entry = pendingPrompts.get(id);
+    if (!entry || !entry.ackTimer) return;
+    pendingPrompts.delete(id);
+    clearTimeout(entry.timer);
+    if (entry.cleanup) { try { entry.cleanup(); } catch {} }
+    log("prompt not rendered by side panel in time; delegating to client:", kind);
+    entry.resolve(DELEGATE);
+  }, PROMPT_ACK_MS);
+  return timer;
 }
 
 function cancelPendingPrompts() {
   for (const [id, entry] of [...pendingPrompts]) {
     pendingPrompts.delete(id);
     clearTimeout(entry.timer);
+    if (entry.ackTimer) clearTimeout(entry.ackTimer);
     if (entry.cleanup) { try { entry.cleanup(); } catch {} }
-    entry.resolve(entry.kind === "approval" ? "cancelled" : null);
+    entry.resolve(entry.kind === "approval" ? DELEGATE : null);
   }
 }
 
@@ -128,7 +159,8 @@ function registerPromptBridge(rootCtx) {
         const id = `ap-${Date.now()}-${++promptSeq}`;
         const decision = await new Promise((resolve) => {
           const timer = setTimeout(() => { pendingPrompts.delete(id); resolve("cancelled"); }, APPROVAL_TIMEOUT_MS);
-          pendingPrompts.set(id, { kind: "approval", resolve, timer });
+          const entry = { kind: "approval", resolve, timer, ackTimer: null };
+          pendingPrompts.set(id, entry);
           const delivered = send("hostApproval", {
             id,
             sessionId,
@@ -137,8 +169,10 @@ function registerPromptBridge(rootCtx) {
             reason: localeText(req.displayReason) || String(req.reason || ""),
             expiresAt: Date.now() + APPROVAL_TIMEOUT_MS,
           });
-          if (!delivered) { pendingPrompts.delete(id); clearTimeout(timer); resolve("cancelled"); }
+          if (!delivered) { pendingPrompts.delete(id); clearTimeout(timer); resolve("cancelled"); return; }
+          entry.ackTimer = armPromptAck(id, "approval");
         });
+        if (decision === DELEGATE) return await next();
         return decision === "allowed-once" || decision === "rejected" || decision === "cancelled" ? decision : "cancelled";
       } catch (e) {
         log("approval bridge error:", String(e && e.message ? e.message : e));
@@ -164,7 +198,7 @@ function registerPromptBridge(rootCtx) {
               cleanup = () => request.signal.removeEventListener("abort", onAbort);
             }
           } catch {}
-          pendingPrompts.set(id, { kind: "question", resolve, timer, cleanup });
+          pendingPrompts.set(id, { kind: "question", resolve, timer, cleanup, ackTimer: null });
           const delivered = send("hostQuestion", {
             id,
             sessionId,
@@ -192,8 +226,12 @@ function registerPromptBridge(rootCtx) {
             })),
           });
           if (!delivered) { pendingPrompts.delete(id); clearTimeout(timer); resolve(null); }
+          else {
+            const entry = pendingPrompts.get(id);
+            if (entry) entry.ackTimer = armPromptAck(id, "question");
+          }
         });
-        if (!answer) return await next();
+        if (!answer || answer === DELEGATE) return await next();
         return answer;
       } catch (e) {
         log("question bridge error:", String(e && e.message ? e.message : e));
@@ -371,6 +409,19 @@ async function handleBridgeRequest(method, params) {
       }
       log("prompt answered from side panel", entry.kind);
       return { ok: true };
+    }
+    case "hostPromptSeen": {
+      return { ok: markPromptSeen(String(params.id || "")) };
+    }
+    case "hostPromptRelease": {
+      // 手动把挂起的提问/审批交还客户端（排障与自救用）。
+      const id = String(params.id || "");
+      const entry = pendingPrompts.get(id);
+      if (!entry) return { ok: false, error: "not pending" };
+      return { ok: settlePrompt(id, entry.kind === "approval" ? DELEGATE : null) };
+    }
+    case "hostPromptList": {
+      return { pending: [...pendingPrompts.keys()] };
     }
     case "hostUi": {
       uiFacts = {
