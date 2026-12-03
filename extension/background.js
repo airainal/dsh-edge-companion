@@ -311,6 +311,13 @@ function connect() {
   };
   sock.onclose = () => {
     if (ws === sock) ws = null;
+    // 连接断了就立刻让所有等待中的请求失败（否则调用方要干等到超时，
+    // 表现为"消息被吞"）。超时文本统一带 timeout，便于上层触发重连重试。
+    for (const [id, p] of [...pendingBridgeCalls]) {
+      pendingBridgeCalls.delete(id);
+      clearTimeout(p.timer);
+      try { p.reject(new Error(p.method + " timeout（桥接连接已断开，正在重连）")); } catch {}
+    }
     setBadge("off");
     scheduleReconnect();
   };
@@ -359,7 +366,7 @@ function bridgeCall(method, params = {}, timeoutMs = 15000) {
       pendingBridgeCalls.delete(id);
       reject(new Error(method + " timeout"));
     }, timeoutMs);
-    pendingBridgeCalls.set(id, { resolve, reject, timer });
+    pendingBridgeCalls.set(id, { resolve, reject, timer, method });
     send({ id, method, params });
   });
 }

@@ -31,7 +31,7 @@ const argOf = (p) => {
 };
 const PORT = Number(argOf("--port=") || process.env.DSHEDGE_PORT || 8766);
 const TOKEN = argOf("--token=") || process.env.DSHEDGE_TOKEN || "";
-const VERSION = "3.0.1";
+const VERSION = "3.0.2";
 const HOST = "127.0.0.1";
 const START_AT = Date.now();
 
@@ -103,7 +103,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ============================================================
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const MAX_FRAME = 8 * 1024 * 1024;
+const MAX_FRAME = 16 * 1024 * 1024;
 
 class WsConn {
   constructor(socket) {
@@ -166,7 +166,12 @@ class WsConn {
       if (big > BigInt(MAX_FRAME)) { this._teardown(); return null; }
       len = Number(big); off += 8;
     }
-    if (len > MAX_FRAME) { this._teardown(); return null; }
+    if (len > MAX_FRAME) {
+      // 静默 teardown 会让调用方只看到"发送被吞"，这里必须留痕。
+      log("dropping oversized frame:", len, "bytes (limit", MAX_FRAME + ")");
+      this._teardown();
+      return null;
+    }
     const mask = masked ? buf.subarray(off, off + 4) : null;
     if (masked) off += 4;
     if (buf.length < off + len) return null;

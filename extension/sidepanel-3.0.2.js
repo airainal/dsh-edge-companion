@@ -920,10 +920,73 @@ function handlePortMessage(m) {
 
 // ---------- 图片附件（逻辑对齐客户端 composer：粘贴 / 拖入 / 缩略图 / ✕ 移除） ----------
 const MAX_ATTACH = 8;
-const MAX_ATTACH_BYTES = 4 * 1024 * 1024;
+// 桥接单帧/总量上限（base64 ≈ 6MB）。大截图直接发会被拒，所以这里统一压缩后再发。
+const MAX_ATTACH_BYTES = 20 * 1024 * 1024;   // 原图允许大一些，交给下面的压缩处理
+const MAX_IMAGE_BASE64 = 1.5 * 1024 * 1024;  // 压缩后单张目标
+const MAX_TOTAL_BASE64 = 5 * 1024 * 1024;    // 压缩后总量目标
+const MAX_EDGE_PX = 1568;
 const ATTACH_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 let attachments = [];
 let attachSeq = 0;
+
+function loadImageElement(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("图片解码失败"));
+    img.src = src;
+  });
+}
+
+/**
+ * 发送前压缩：大截图缩到最长边 1568px 并转 JPEG（质量逐步下调到 0.5），
+ * 保证 base64 体积落在桥接上限内。GIF（可能动图）保持原样，超限则提示。
+ * @returns {Promise<{mediaType:string,data:string,bytes:number}|null>}
+ */
+async function compressImage(file) {
+  if (file.type === "image/gif") {
+    const dataUrl = await readFileAsDataUrl(file);
+    const m = /^data:([^;]+);base64,([\s\S]*)$/.exec(dataUrl);
+    if (!m) return null;
+    if (m[2].length > MAX_IMAGE_BASE64) return { tooLarge: true };
+    return { mediaType: m[1].toLowerCase(), data: m[2], bytes: file.size };
+  }
+  const dataUrl = await readFileAsDataUrl(file);
+  const img = await loadImageElement(dataUrl);
+  let width = img.naturalWidth || img.width;
+  let height = img.naturalHeight || img.height;
+  if (!width || !height) return null;
+  const scale = Math.min(1, MAX_EDGE_PX / Math.max(width, height));
+  width = Math.max(1, Math.round(width * scale));
+  height = Math.max(1, Math.round(height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(img, 0, 0, width, height);
+  // 带透明通道的 PNG 转 JPEG 会发黑，先铺白底。
+  const useJpeg = true;
+  if (useJpeg) {
+    const flat = document.createElement("canvas");
+    flat.width = width;
+    flat.height = height;
+    const fctx = flat.getContext("2d");
+    if (!fctx) return null;
+    fctx.fillStyle = "#ffffff";
+    fctx.fillRect(0, 0, width, height);
+    fctx.drawImage(canvas, 0, 0);
+    for (let q = 0.86; q >= 0.5; q -= 0.08) {
+      const out = flat.toDataURL("image/jpeg", q);
+      const m = /^data:([^;]+);base64,([\s\S]*)$/.exec(out);
+      if (m && m[2].length <= MAX_IMAGE_BASE64) return { mediaType: "image/jpeg", data: m[2], bytes: out.length };
+    }
+    const last = flat.toDataURL("image/jpeg", 0.5);
+    const lm = /^data:([^;]+);base64,([\s\S]*)$/.exec(last);
+    return lm ? { mediaType: "image/jpeg", data: lm[2], bytes: last.length } : null;
+  }
+  return null;
+}
 
 function attachNotice(text) {
   const d = document.createElement("div");
@@ -948,24 +1011,26 @@ async function addImageFiles(fileList) {
   for (const file of files) {
     if (attachments.length >= MAX_ATTACH) { attachNotice("⚠ 最多附 " + MAX_ATTACH + " 张图片"); break; }
     if (file.size > MAX_ATTACH_BYTES) {
-      attachNotice("⚠ 已跳过「" + (file.name || "图片") + "」：超过 4MB");
+      attachNotice("⚠ 已跳过「" + (file.name || "图片") + "」：超过 20MB");
       continue;
     }
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      const m = /^data:([^;]+);base64,([\s\S]*)$/.exec(dataUrl);
-      if (!m) continue;
-      const mediaType = m[1].toLowerCase();
-      if (!ATTACH_TYPES.has(mediaType)) continue;
+      const packed = await compressImage(file);
+      if (!packed) { attachNotice("⚠ 无法处理「" + (file.name || "图片") + "」"); continue; }
+      if (packed.tooLarge) { attachNotice("⚠ 已跳过「" + (file.name || "图片") + "」：动图过大"); continue; }
+      const total = attachments.reduce((sum, a) => sum + a.data.length, 0) + packed.data.length;
+      if (total > MAX_TOTAL_BASE64) { attachNotice("⚠ 图片总量过大，请先发送部分图片"); continue; }
       attachments.push({
         id: "a" + (++attachSeq),
         name: file.name || "粘贴的图片",
-        mediaType,
-        data: m[2],
-        bytes: file.size,
-        preview: dataUrl,
+        mediaType: packed.mediaType,
+        data: packed.data,
+        bytes: packed.bytes,
+        preview: "data:" + packed.mediaType + ";base64," + packed.data,
       });
-    } catch {}
+    } catch {
+      attachNotice("⚠ 无法处理「" + (file.name || "图片") + "」");
+    }
   }
   renderAttachTray();
 }
@@ -1018,12 +1083,23 @@ function send(text) {
     renderAttachTray();
   }
   setRunning(true);
-  pendingEl().classList.remove("hidden");
-  port.postMessage({
-    type: "say",
-    text: value,
-    images: images.map((a) => ({ mediaType: a.mediaType, data: a.data, name: a.name })),
-  });
+  const pendingBox = pendingEl();
+  pendingBox.textContent = images.length ? "正在发送（含 " + images.length + " 张图片）…" : "正在发送…";
+  pendingBox.classList.remove("hidden");
+  try {
+    port.postMessage({
+      type: "say",
+      text: value,
+      images: images.map((a) => ({ mediaType: a.mediaType, data: a.data, name: a.name })),
+    });
+  } catch (e) {
+    setRunning(false);
+    const d = document.createElement("div");
+    d.className = "sysline";
+    d.textContent = "发送失败：" + String((e && e.message) || e) + "（请关掉侧边栏重开）";
+    $("chat").appendChild(d);
+    scrollBottom();
+  }
 }
 
 function stopSession() {
